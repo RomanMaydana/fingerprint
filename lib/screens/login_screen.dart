@@ -1,10 +1,12 @@
 import 'package:fingerprint/screens/register_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:fingerprint/screens/dashboard_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  /// Inyectable para test; en producción usa la instancia real.
+  final FirebaseAuth? auth;
+
+  const LoginScreen({super.key, this.auth});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -14,64 +16,84 @@ class _LoginScreenState extends State<LoginScreen> {
 
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  final FirebaseAuth _auth = FirebaseAuth.instance;
+  FirebaseAuth get _auth => widget.auth ?? FirebaseAuth.instance;
   final _formKey = GlobalKey<FormState>();
 
   bool _obscurePassword = true;
 
   Future<void> login() async {
-     if (!_formKey.currentState!.validate()) {
-    return;
+    if (!_formKey.currentState!.validate()) {
+      return;
+    }
+    try {
+      await _auth.signInWithEmailAndPassword(
+        email: _emailController.text.trim().toLowerCase(),
+        password: _passwordController.text.trim(),
+      );
+      // AuthGate detecta el cambio de sesión y navega al Dashboard.
+    } on FirebaseAuthException catch (e) {
+      String mensaje = "Error desconocido";
+
+      switch (e.code) {
+        case 'user-not-found':
+          mensaje = 'Usuario no encontrado';
+          break;
+
+        case 'wrong-password':
+          mensaje = 'Contraseña incorrecta';
+          break;
+
+        case 'invalid-email':
+          mensaje = 'Correo inválido';
+          break;
+
+        case 'invalid-credential':
+          mensaje = 'Credenciales incorrectas';
+          break;
+      }
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(mensaje)),
+      );
+    }
   }
-  try {
 
-    await _auth.signInWithEmailAndPassword(
-      email: _emailController.text.trim(),
-      password: _passwordController.text.trim(),
-    );
-    Navigator.pushReplacement(
-      context,
-  MaterialPageRoute(
-    builder: (_) => const DashboardScreen(),
-     ),
-    );
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Inicio de sesión exitoso"),
-      ),
-    );
+  Future<void> _recuperarContrasena() async {
+    final correo = _emailController.text.trim().toLowerCase();
 
-    // Navegar al Dashboard
-    // Navigator.pushReplacement(...);
-
-  } on FirebaseAuthException catch (e) {
-
-    String mensaje = "Error desconocido";
-
-    switch (e.code) {
-
-      case 'user-not-found':
-        mensaje = 'Usuario no encontrado';
-        break;
-
-      case 'wrong-password':
-        mensaje = 'Contraseña incorrecta';
-        break;
-
-      case 'invalid-email':
-        mensaje = 'Correo inválido';
-        break;
-
-      case 'invalid-credential':
-        mensaje = 'Credenciales incorrectas';
-        break;
+    if (correo.isEmpty || !correo.contains("@")) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            "Ingresa tu correo para recuperar la contraseña",
+          ),
+        ),
+      );
+      return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(mensaje)),
-    );
+    try {
+      await _auth.sendPasswordResetEmail(email: correo);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Correo de recuperación enviado"),
+        ),
+      );
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.code == 'user-not-found'
+                ? 'No existe una cuenta con ese correo'
+                : 'No se pudo enviar el correo',
+          ),
+        ),
+      );
+    }
   }
-}
 
   @override
   Widget build(BuildContext context) {
@@ -178,7 +200,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(
-                    onPressed: () {},
+                    onPressed: _recuperarContrasena,
                     child: const Text(
                       "¿Olvidaste tu contraseña?",
                     ),

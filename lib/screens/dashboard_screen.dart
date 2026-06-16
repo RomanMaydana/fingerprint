@@ -3,7 +3,10 @@ import 'package:fingerprint/screens/invite_contacts_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:fingerprint/screens/add_contact_screen.dart';
+import 'package:fingerprint/utils/estado.dart';
+import 'package:fingerprint/services/asistencia.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -15,8 +18,100 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProviderStateMixin {
 
 late TabController _tabController;
-final uidActual = FirebaseAuth.instance.currentUser!.uid;
 final uid = FirebaseAuth.instance.currentUser!.uid;
+
+/// Elimina un contacto en ambos sentidos (yo y el otro usuario).
+Future<void> eliminarContacto(String contactoUid) async {
+  final db = FirebaseFirestore.instance;
+  final batch = db.batch();
+
+  batch.delete(
+    db.collection("users").doc(uid).collection("contacts").doc(contactoUid),
+  );
+  batch.delete(
+    db.collection("users").doc(contactoUid).collection("contacts").doc(uid),
+  );
+
+  await batch.commit();
+}
+
+/// Registra la asistencia de un invitado que ya aceptó.
+/// Si el evento exige control biométrico, pide huella/FaceID primero.
+/// Usa una transacción para marcar la invitación e incrementar
+/// totalAsistentes sin doble conteo.
+Future<void> registrarAsistencia(
+  BuildContext sheetContext,
+  String invitationId,
+  Map<String, dynamic> invitacionData,
+  bool requiereBiometrico,
+) async {
+  if (requiereBiometrico) {
+    final localAuth = LocalAuthentication();
+    bool autenticado = false;
+
+    try {
+      final disponible = await localAuth.isDeviceSupported() &&
+          await localAuth.canCheckBiometrics;
+
+      if (!disponible) {
+        if (!sheetContext.mounted) return;
+        ScaffoldMessenger.of(sheetContext).showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Este dispositivo no tiene biometría configurada",
+            ),
+          ),
+        );
+        return;
+      }
+
+      autenticado = await localAuth.authenticate(
+        localizedReason:
+            "Confirma tu identidad para registrar tu asistencia",
+        options: const AuthenticationOptions(
+          biometricOnly: true,
+          stickyAuth: true,
+        ),
+      );
+    } catch (_) {
+      autenticado = false;
+    }
+
+    if (!autenticado) {
+      if (!sheetContext.mounted) return;
+      ScaffoldMessenger.of(sheetContext).showSnackBar(
+        const SnackBar(
+          content: Text("Autenticación biométrica fallida"),
+        ),
+      );
+      return;
+    }
+  }
+
+  try {
+    await registrarAsistenciaTx(
+      FirebaseFirestore.instance,
+      invitationId,
+      invitacionData["eventId"],
+    );
+  } catch (_) {
+    if (!sheetContext.mounted) return;
+    ScaffoldMessenger.of(sheetContext).showSnackBar(
+      const SnackBar(
+        content: Text("No se pudo registrar la asistencia"),
+      ),
+    );
+    return;
+  }
+
+  if (!sheetContext.mounted) return;
+  Navigator.pop(sheetContext);
+
+  if (!mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(content: Text("Asistencia registrada")),
+  );
+}
 
 void mostrarDetalleInvitacion(
   BuildContext context,
@@ -46,7 +141,14 @@ void mostrarDetalleInvitacion(
           }
 
           final eventData =
-              eventSnap.data!.data() as Map<String, dynamic>;
+              eventSnap.data!.data() as Map<String, dynamic>?;
+
+          if (eventData == null) {
+            return const SizedBox(
+              height: 300,
+              child: Center(child: Text("Evento no disponible")),
+            );
+          }
 
           return FutureBuilder<DocumentSnapshot>(
             future: FirebaseFirestore.instance
@@ -63,10 +165,11 @@ void mostrarDetalleInvitacion(
               }
 
               final userData =
-                  userSnap.data!.data() as Map<String, dynamic>;
+                  userSnap.data!.data() as Map<String, dynamic>?;
 
-              final nombreCompleto =
-                  "${userData["nombres"] ?? ""} ${userData["apellidos"] ?? ""}";
+              final nombreCompleto = userData == null
+                  ? "Desconocido"
+                  : "${userData["nombres"] ?? ""} ${userData["apellidos"] ?? ""}";
 
               return SizedBox(
                 height: MediaQuery.of(context).size.height * 0.85,
@@ -128,7 +231,7 @@ void mostrarDetalleInvitacion(
 
                         const SizedBox(height: 25),
 
-                        // 🔘 BOTONES SOLO SI PENDING
+                        // 🔘 ACEPTAR / RECHAZAR (solo si pendiente)
                         if (invitacionData["status"] == "pendiente")
                           Row(
                             children: [
@@ -143,6 +246,7 @@ void mostrarDetalleInvitacion(
                                       "status": "aceptado",
                                     });
 
+                                    if (!context.mounted) return;
                                     Navigator.pop(context);
                                   },
                                   child: const Text("Aceptar"),
@@ -164,9 +268,49 @@ void mostrarDetalleInvitacion(
                                       "status": "rechazado",
                                     });
 
+                                    if (!context.mounted) return;
                                     Navigator.pop(context);
                                   },
                                   child: const Text("Rechazar"),
+                                ),
+                              ),
+                            ],
+                          ),
+
+                        // ✅ REGISTRAR ASISTENCIA (solo si ya aceptó)
+                        if (invitacionData["status"] == "aceptado")
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              icon: Icon(
+                                eventData["controlBiometrico"] == true
+                                    ? Icons.fingerprint
+                                    : Icons.how_to_reg,
+                              ),
+                              label: Text(
+                                eventData["controlBiometrico"] == true
+                                    ? "Registrar asistencia (huella)"
+                                    : "Registrar asistencia",
+                              ),
+                              onPressed: () => registrarAsistencia(
+                                context,
+                                invitationId,
+                                invitacionData,
+                                eventData["controlBiometrico"] == true,
+                              ),
+                            ),
+                          ),
+
+                        // ✔️ YA ASISTIÓ
+                        if (invitacionData["status"] == "asistio")
+                          Row(
+                            children: const [
+                              Icon(Icons.how_to_reg, color: Colors.blue),
+                              SizedBox(width: 8),
+                              Text(
+                                "Asistencia registrada",
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ],
@@ -253,40 +397,6 @@ Widget _buildFAB() {
     super.dispose();
   }
 
-  Color estadoColor(
-  String estado,
-) {
-
-  switch (estado) {
-
-    case "aceptado":
-      return Colors.green;
-
-    case "rechazado":
-      return Colors.red;
-
-    default:
-      return Colors.orange;
-  }
-}
-
-  IconData estadoIcon(
-  String estado,
-) {
-
-  switch (estado) {
-
-    case "aceptado":
-      return Icons.check_circle;
-
-    case "rechazado":
-      return Icons.cancel;
-
-    default:
-      return Icons.schedule;
-  }
-}
-
   @override
   Widget build(BuildContext context) {
 
@@ -367,6 +477,15 @@ Widget _buildFAB() {
             Icons.person,
             size: 32,
           ),
+        ),
+
+        IconButton(
+          tooltip: "Cerrar sesión",
+          icon: const Icon(Icons.logout),
+          onPressed: () {
+            FirebaseAuth.instance.signOut();
+            // AuthGate detecta el cierre de sesión y vuelve a Login.
+          },
         ),
       ],
     );
@@ -503,7 +622,7 @@ Widget _buildFAB() {
                                     vertical: 4,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: estadoColor(data["status"]).withOpacity(0.15),
+                                    color: estadoColor(data["status"]).withValues(alpha: 0.15),
                                     borderRadius: BorderRadius.circular(20),
                                   ),
                                   child: Text(
@@ -672,7 +791,7 @@ Widget _buildFAB() {
 
                     stream: FirebaseFirestore.instance
                         .collection("users")
-                        .doc(uidActual)
+                        .doc(uid)
                         .collection("contacts")
                         .orderBy("addedAt",
                             descending: true)
@@ -761,9 +880,41 @@ Widget _buildFAB() {
                                   ),
 
                                   trailing: IconButton(
-                                    icon:
-                                        const Icon(Icons.more_vert),
-                                    onPressed: () {},
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                    ),
+                                    onPressed: () async {
+                                      final confirmar =
+                                          await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text(
+                                            "Eliminar contacto",
+                                          ),
+                                          content: const Text(
+                                            "¿Eliminar este contacto?",
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx, false),
+                                              child: const Text("Cancelar"),
+                                            ),
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx, true),
+                                              child: const Text("Eliminar"),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+
+                                      if (confirmar == true) {
+                                        await eliminarContacto(
+                                          data["userId"],
+                                        );
+                                      }
+                                    },
                                   ),
                                 ),
                               );

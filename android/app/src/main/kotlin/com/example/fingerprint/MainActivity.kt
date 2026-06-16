@@ -1,5 +1,6 @@
 package com.example.fingerprint
 
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 
-class MainActivity : FlutterActivity()
+// local_auth requiere FlutterFragmentActivity para mostrar el prompt biométrico.
+class MainActivity : FlutterFragmentActivity()

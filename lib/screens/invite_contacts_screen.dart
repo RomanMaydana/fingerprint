@@ -165,21 +165,32 @@ for (final uidInvitado
 
             const SizedBox(height: 20),
 
-            const Text(
-              "ID del Evento",
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
+            FutureBuilder<DocumentSnapshot>(
+              future: FirebaseFirestore.instance
+                  .collection("events")
+                  .doc(widget.eventId)
+                  .get(),
+              builder: (context, snapshot) {
+                final data =
+                    snapshot.data?.data() as Map<String, dynamic>?;
+                final titulo = data?["titulo"] ?? "Evento";
+                return Text(
+                  titulo,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                );
+              },
             ),
 
-            const SizedBox(height: 10),
+            const SizedBox(height: 5),
 
-            SelectableText(
-              widget.eventId,
-              style: const TextStyle(
-                fontSize: 16,
-              ),
+            const Text(
+              "Selecciona los contactos a invitar",
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey),
             ),
 
             const SizedBox(height: 30),

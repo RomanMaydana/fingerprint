@@ -3,7 +3,15 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 class AddContactScreen extends StatefulWidget {
-  const AddContactScreen({super.key});
+  /// Inyectables para test; en producción se usan las instancias reales.
+  final FirebaseAuth? auth;
+  final FirebaseFirestore? firestore;
+
+  const AddContactScreen({
+    super.key,
+    this.auth,
+    this.firestore,
+  });
 
   @override
   State<AddContactScreen> createState() =>
@@ -14,11 +22,16 @@ class _AddContactScreenState extends State<AddContactScreen> {
   final _emailController = TextEditingController();
   Map<String, dynamic>? usuarioEncontrado;
   bool buscando = false;
+  bool noEncontrado = false;
+
+  FirebaseAuth get _auth => widget.auth ?? FirebaseAuth.instance;
+  FirebaseFirestore get _db =>
+      widget.firestore ?? FirebaseFirestore.instance;
 
   Future<void> buscarUsuario() async {
 
   final correo =
-      _emailController.text.trim();
+      _emailController.text.trim().toLowerCase();
 
   if (correo.isEmpty) {
     return;
@@ -27,9 +40,10 @@ class _AddContactScreenState extends State<AddContactScreen> {
   setState(() {
     buscando = true;
     usuarioEncontrado = null;
+    noEncontrado = false;
   });
 
-  final resultado = await FirebaseFirestore.instance
+  final resultado = await _db
           .collection("users")
           .where(
             "email",
@@ -37,19 +51,17 @@ class _AddContactScreenState extends State<AddContactScreen> {
           )
           .get();
 
-  if (resultado.docs.isNotEmpty) {
-
-    setState(() {
-
-      usuarioEncontrado =
-          resultado.docs.first.data();
-
-    });
-
-  }
+  if (!mounted) return;
 
   setState(() {
     buscando = false;
+    if (resultado.docs.isNotEmpty) {
+      usuarioEncontrado = resultado.docs.first.data();
+      noEncontrado = false;
+    } else {
+      usuarioEncontrado = null;
+      noEncontrado = true;
+    }
   });
 }
 
@@ -61,7 +73,7 @@ class _AddContactScreenState extends State<AddContactScreen> {
   }
   
   final uidActual =
-      FirebaseAuth.instance.currentUser!.uid;
+      _auth.currentUser!.uid;
 
   final uidContacto =
       usuarioEncontrado!["uid"];
@@ -80,18 +92,35 @@ class _AddContactScreenState extends State<AddContactScreen> {
     return;
   }
 
-  await FirebaseFirestore.instance
-      .collection("users")
-      .doc(uidActual)
-      .collection("contacts")
-      .doc(uidContacto)
-      .set({
+  // Contacto bidireccional: ambos quedan en la lista del otro.
+  final db = _db;
+  final batch = db.batch();
 
-    "userId": uidContacto,
+  batch.set(
+    db
+        .collection("users")
+        .doc(uidActual)
+        .collection("contacts")
+        .doc(uidContacto),
+    {
+      "userId": uidContacto,
+      "addedAt": FieldValue.serverTimestamp(),
+    },
+  );
 
-    "addedAt":
-        FieldValue.serverTimestamp(),
-  });
+  batch.set(
+    db
+        .collection("users")
+        .doc(uidContacto)
+        .collection("contacts")
+        .doc(uidActual),
+    {
+      "userId": uidActual,
+      "addedAt": FieldValue.serverTimestamp(),
+    },
+  );
+
+  await batch.commit();
 
   if (mounted) {
 
@@ -158,6 +187,13 @@ class _AddContactScreenState extends State<AddContactScreen> {
       if (buscando)
 
         const CircularProgressIndicator(),
+
+      if (noEncontrado)
+
+        const Text(
+          "No se encontró ningún usuario con ese correo",
+          style: TextStyle(color: Colors.red),
+        ),
 
       if (usuarioEncontrado != null) ...[
 

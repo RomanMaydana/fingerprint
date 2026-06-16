@@ -3,7 +3,15 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 class RegisterScreen extends StatefulWidget {
-  const RegisterScreen({super.key});
+  /// Inyectables para test; en producción se usan las instancias reales.
+  final FirebaseAuth? auth;
+  final FirebaseFirestore? firestore;
+
+  const RegisterScreen({
+    super.key,
+    this.auth,
+    this.firestore,
+  });
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
@@ -30,14 +38,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   try {
 
+    final auth = widget.auth ?? FirebaseAuth.instance;
+    final firestore = widget.firestore ?? FirebaseFirestore.instance;
+
     UserCredential credential =
-        await FirebaseAuth.instance
-            .createUserWithEmailAndPassword(
-      email: _emailController.text.trim(),
+        await auth.createUserWithEmailAndPassword(
+      email: _emailController.text.trim().toLowerCase(),
       password: _passwordController.text.trim(),
     );
 
-    await FirebaseFirestore.instance
+    await firestore
         .collection('users')
         .doc(credential.user!.uid)
         .set({
@@ -45,7 +55,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       'uid': credential.user!.uid,
       'nombres': _nameController.text.trim(),
       'apellidos': _lastNameController.text.trim(),
-      'email': _emailController.text.trim(),
+      'email': _emailController.text.trim().toLowerCase(),
       'createdAt': FieldValue.serverTimestamp(),
 
     });
@@ -73,6 +83,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       mensaje = "La contraseña es muy débil";
     }
 
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(mensaje),
